@@ -13,8 +13,8 @@ DE_cleancart-analytics/
 │   ├── raw/                # Immutable raw Parquet + SHA-256 manifest per run (gitignored)
 │   └── processed/          # Clean, separated, and rejected Parquet outputs (gitignored)
 ├── airflow/dags/           # 6-task Apache Airflow DAG
-├── pipeline/               # Core Python & PySpark ETL modules
-├── warehouse/              # PostgreSQL DDL (audit, dw star schema, mart views)
+├── pipeline/               # Core Python & PySpark ETL + Auth modules
+├── warehouse/              # PostgreSQL DDL (auth, audit, dw star schema, mart views)
 ├── app/                    # Streamlit + Plotly web application
 │   ├── components/         # Shared sidebar, pipeline diagram, Airflow API client
 │   └── pages/              # Multi-page Streamlit UI
