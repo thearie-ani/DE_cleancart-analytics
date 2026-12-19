@@ -1,0 +1,294 @@
+name: cleancart-analytics
+
+# Shared configuration for Airflow 3 containers
+x-airflow-common: &airflow-common
+  build:
+    context: ./airflow
+    dockerfile: Dockerfile
+  image: cleancart/airflow:3.3.2
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-common-env
+    # Airflow 3 core & executor
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Phnom_Penh
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: "http://airflow-apiserver:8080/execution/"
+    # Airflow metadata DB (separate database inside the shared PostgreSQL instance)
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://${POSTGRES_USER:-cleancart}:${POSTGRES_PASSWORD:-cleancart_dev_pass}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/airflow"
+    # Airflow 3 Auth Manager (SimpleAuthManager reading credentials generated from .env)
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "${AIRFLOW_ADMIN_USER:-admin}:admin"
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/auth/passwords.json
+    # Shared secrets for Airflow 3 API server (REST API /api/v2 + JWT tokens)
+    AIRFLOW__API__SECRET_KEY: "${AIRFLOW_SECRET_KEY:-cleancart-dev-secret-key-change-me-32b}"
+    AIRFLOW__API_AUTH__JWT_SECRET: "${AIRFLOW_JWT_SECRET:-cleancart-dev-jwt-secret-key-change-me-32b}"
+    AIRFLOW__API__EXPOSE_CONFIG: "false"
+    AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
+    # CleanCart shared paths & PostgreSQL warehouse connection
+    APP_NAME: "${APP_NAME:-CleanCart Analytics}"
+    DATA_DIR: /opt/cleancart/data
+    CONFIGS_DIR: /opt/cleancart/configs
+    WAREHOUSE_DIR: /opt/cleancart/warehouse
+    PYTHONPATH: /opt/cleancart
+    POSTGRES_HOST: "${POSTGRES_HOST:-postgres}"
+    POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
+    POSTGRES_DB: "${POSTGRES_DB:-cleancart_dw}"
+    POSTGRES_USER: "${POSTGRES_USER:-cleancart}"
+    POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-cleancart_dev_pass}"
+    AIRFLOW_DAG_SCHEDULE: "${AIRFLOW_DAG_SCHEDULE:-}"
+    # PySpark local mode settings
+    PYSPARK_PYTHON: python3
+    PYSPARK_DRIVER_PYTHON: python3
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+    - airflow_auth:/opt/airflow/auth
+    - ./data:/opt/cleancart/data
+    - ./configs:/opt/cleancart/configs
+    - ./pipeline:/opt/cleancart/pipeline:ro
+    - ./warehouse:/opt/cleancart/warehouse:ro
+  networks:
+    - cleancart_net
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. PostgreSQL 16 — Hosts both CleanCart Warehouse (cleancart_dw) & Airflow DB
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: cleancart-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-cleancart_dw}"
+      POSTGRES_USER: "${POSTGRES_USER:-cleancart}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-cleancart_dev_pass}"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./airflow/init-db/01-create-airflow-db.sql:/docker-entrypoint-initdb.d/01-create-airflow-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cleancart} -d ${POSTGRES_DB:-cleancart_dw}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - cleancart_net
+
+  # ---------------------------------------------------------------------------
+  # 2. Warehouse DDL Initializer (one-shot, safely skips until Task 4 adds *.sql)
+  # ---------------------------------------------------------------------------
+  warehouse-init:
+    image: postgres:16-alpine
+    container_name: cleancart-warehouse-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: "${POSTGRES_DB:-cleancart_dw}"
+      PGUSER: "${POSTGRES_USER:-cleancart}"
+      PGPASSWORD: "${POSTGRES_PASSWORD:-cleancart_dev_pass}"
+    volumes:
+      - ./warehouse:/warehouse:ro
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        SQL_FILES=$$(find /warehouse -maxdepth 1 -name '*.sql' | sort)
+        if [ -z "$$SQL_FILES" ]; then
+          echo "[warehouse-init] No SQL DDL files in /warehouse yet (Task 4). Skipping."
+          exit 0
+        fi
+        TABLE_COUNT=$$(psql -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('auth','audit','dw','mart');")
+        if [ "$$TABLE_COUNT" != "0" ]; then
+          echo "[warehouse-init] Warehouse schemas already contain $$TABLE_COUNT tables/views. Skipping DDL init."
+          exit 0
+        fi
+        for f in $$SQL_FILES; do
+          echo "[warehouse-init] Applying $$f ..."
+          psql -v ON_ERROR_STOP=1 -f "$$f"
+        done
+        echo "[warehouse-init] Warehouse DDL initialization complete."
+    networks:
+      - cleancart_net
+
+  # ---------------------------------------------------------------------------
+  # 3. Airflow 3 Init (one-shot DB migrate + SimpleAuthManager passwords.json)
+  # ---------------------------------------------------------------------------
+  airflow-init:
+    <<: *airflow-common
+    container_name: cleancart-airflow-init
+    user: "0:0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -euo pipefail
+        mkdir -p /opt/airflow/dags /opt/airflow/logs /opt/airflow/auth
+        python3 -c "import json, os; p = '/opt/airflow/auth/passwords.json'; open(p, 'w').write(json.dumps({os.environ['AIRFLOW_ADMIN_USER']: os.environ['AIRFLOW_ADMIN_PASSWORD']}, indent=2)); os.chmod(p, 0o644)"
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/auth /opt/airflow/logs
+        su -s /bin/bash airflow -c "airflow db migrate"
+        echo "[airflow-init] Airflow 3 initialization complete (user: $${AIRFLOW_ADMIN_USER})."
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_ADMIN_USER: "${AIRFLOW_ADMIN_USER:-admin}"
+      AIRFLOW_ADMIN_PASSWORD: "${AIRFLOW_ADMIN_PASSWORD:-cleancart_admin_pass}"
+    networks:
+      - cleancart_net
+
+  # ---------------------------------------------------------------------------
+  # 4. Airflow 3 API Server — Modern React UI (http://localhost:8080) & /api/v2
+  # ---------------------------------------------------------------------------
+  airflow-apiserver:
+    <<: *airflow-common
+    container_name: cleancart-airflow-apiserver
+    restart: unless-stopped
+    command: api-server
+    ports:
+      - "${AIRFLOW_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      warehouse-init:
+        condition: service_completed_successfully
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # 5. Airflow 3 DAG Processor — Parses DAG files in airflow/dags/
+  # ---------------------------------------------------------------------------
+  airflow-dag-processor:
+    <<: *airflow-common
+    container_name: cleancart-airflow-dag-processor
+    restart: unless-stopped
+    command: dag-processor
+    depends_on:
+      postgres:
+        condition: service_healthy
+      warehouse-init:
+        condition: service_completed_successfully
+      airflow-init:
+        condition: service_completed_successfully
+      airflow-apiserver:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type DagProcessorJob --hostname \"$$(hostname)\""]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # 6. Airflow 3 Scheduler — Executes the 6-task DAG with LocalExecutor
+  # ---------------------------------------------------------------------------
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: cleancart-airflow-scheduler
+    restart: unless-stopped
+    command: scheduler
+    depends_on:
+      postgres:
+        condition: service_healthy
+      warehouse-init:
+        condition: service_completed_successfully
+      airflow-init:
+        condition: service_completed_successfully
+      airflow-apiserver:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --hostname \"$$(hostname)\""]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # 7. Streamlit Web App — BI & Observability UI (http://localhost:8501)
+  # ---------------------------------------------------------------------------
+  streamlit:
+    build:
+      context: ./airflow
+      dockerfile: Dockerfile.streamlit
+    image: cleancart/streamlit:3.11
+    container_name: cleancart-streamlit
+    restart: unless-stopped
+    environment:
+      APP_NAME: "${APP_NAME:-CleanCart Analytics}"
+      DATA_DIR: /opt/cleancart/data
+      CONFIGS_DIR: /opt/cleancart/configs
+      WAREHOUSE_DIR: /opt/cleancart/warehouse
+      PYTHONPATH: /opt/cleancart
+      POSTGRES_HOST: "${POSTGRES_HOST:-postgres}"
+      POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
+      POSTGRES_DB: "${POSTGRES_DB:-cleancart_dw}"
+      POSTGRES_USER: "${POSTGRES_USER:-cleancart}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-cleancart_dev_pass}"
+      AIRFLOW_API_URL: "http://airflow-apiserver:8080/api/v2"
+      AIRFLOW_AUTH_URL: "http://airflow-apiserver:8080/auth/token"
+      AIRFLOW_ADMIN_USER: "${AIRFLOW_ADMIN_USER:-admin}"
+      AIRFLOW_ADMIN_PASSWORD: "${AIRFLOW_ADMIN_PASSWORD:-cleancart_admin_pass}"
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./app:/opt/cleancart/app
+      - ./data:/opt/cleancart/data
+      - ./configs:/opt/cleancart/configs
+      - ./pipeline:/opt/cleancart/pipeline:ro
+      - ./warehouse:/opt/cleancart/warehouse:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      warehouse-init:
+        condition: service_completed_successfully
+    command:
+      - /bin/sh
+      - -c
+      - |
+        if [ -f /opt/cleancart/app/Home.py ]; then
+          exec streamlit run /opt/cleancart/app/Home.py \
+            --server.port=8501 \
+            --server.address=0.0.0.0 \
+            --server.headless=true
+        else
+          echo "[streamlit] app/Home.py not found yet (Task 5). Serving status page on :8501."
+          exec python -c "
+        from http.server import HTTPServer, BaseHTTPRequestHandler
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(b'<h1>CleanCart Analytics</h1><p>Infrastructure is running! Waiting for <code>app/Home.py</code> (Task 5).</p><p>Airflow 3 UI: <a href=\"http://localhost:8080\">http://localhost:8080</a></p>')
+        HTTPServer(('0.0.0.0', 8501), H).serve_forever()
+        "
+        fi
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8501/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - cleancart_net
+
+volumes:
+  pgdata:
+  airflow_auth:
+
+networks:
+  cleancart_net:
+    driver: bridge
