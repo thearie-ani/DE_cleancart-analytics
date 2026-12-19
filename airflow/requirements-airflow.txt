@@ -1,0 +1,8 @@
+# Additional Python packages installed on top of apache/airflow:2.10.4-python3.11
+# Required for Tasks 2–4 (ingestion, PySpark transformation, quality, warehouse loading)
+openpyxl>=3.1.2,<4.0
+pyarrow>=14.0.1,<19.0
+pyspark==3.5.3
+PyYAML>=6.0.1,<7.0
+psycopg2-binary>=2.9.9,<3.0
+requests>=2.31.0,<3.0
