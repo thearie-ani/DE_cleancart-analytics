@@ -1,10 +1,10 @@
 
 from pathlib import Path
-
+import re
 import yaml
 
 
-# Standard internal columns shared across all datasets
+# Standard internal columns used across CleanCart Analytics.
 STANDARD_COLUMNS = {
     "invoice_no",
     "stock_code",
@@ -18,23 +18,26 @@ STANDARD_COLUMNS = {
 
 
 class ConfigurationError(Exception):
-    """Raised when a dataset configuration is invalid."""
+    """Raised when a mapping configuration is invalid."""
+    pass
 
 
 class SchemaValidationError(Exception):
     """Raised when source data does not match the required schema."""
+    pass
 
 
 def load_mapping_config(config_path: str | Path) -> dict:
     """
-    Load a dataset mapping configuration from a YAML file.
+    Load and validate a YAML dataset mapping configuration.
 
     Args:
         config_path: Path to the YAML configuration file.
 
     Returns:
-        Parsed YAML configuration as a dictionary.
+        Validated configuration dictionary.
     """
+
     config_path = Path(config_path)
 
     if not config_path.exists():
@@ -44,20 +47,21 @@ def load_mapping_config(config_path: str | Path) -> dict:
 
     if config_path.suffix.lower() not in {".yaml", ".yml"}:
         raise ConfigurationError(
-            "Configuration file must have a .yaml or .yml extension."
+            "Configuration file must use .yaml or .yml extension."
         )
 
     try:
         with config_path.open("r", encoding="utf-8") as file:
             config = yaml.safe_load(file)
+
     except yaml.YAMLError as error:
         raise ConfigurationError(
-            f"Invalid YAML configuration: {error}"
+            f"Invalid YAML syntax: {error}"
         ) from error
 
     if not isinstance(config, dict):
         raise ConfigurationError(
-            "YAML configuration must contain a dictionary."
+            "Configuration must contain a YAML dictionary."
         )
 
     validate_mapping_config(config)
@@ -67,8 +71,14 @@ def load_mapping_config(config_path: str | Path) -> dict:
 
 def validate_mapping_config(config: dict) -> None:
     """
-    Validate the structure and consistency of a mapping configuration.
+    Validate the structure and contents of a dataset mapping.
     """
+
+    if not isinstance(config, dict):
+        raise ConfigurationError(
+            "Configuration must be a dictionary."
+        )
+
     required_keys = {
         "dataset_id",
         "dataset_name",
@@ -79,122 +89,145 @@ def validate_mapping_config(config: dict) -> None:
         "preserve_unmapped_columns",
     }
 
-    missing_keys = required_keys - config.keys()
+    missing_keys = required_keys - set(config.keys())
 
     if missing_keys:
         raise ConfigurationError(
             f"Missing configuration keys: {sorted(missing_keys)}"
         )
 
-    if not isinstance(config["dataset_id"], str) or not config["dataset_id"].strip():
-        raise ConfigurationError("dataset_id must be a non-empty string.")
+    # Validate dataset ID and name.
+    for key in ("dataset_id", "dataset_name"):
+        if not isinstance(config[key], str) or not config[key].strip():
+            raise ConfigurationError(
+                f"{key} must be a non-empty string."
+            )
 
-    if not isinstance(config["dataset_name"], str) or not config["dataset_name"].strip():
-        raise ConfigurationError("dataset_name must be a non-empty string.")
+    # Validate supported formats.
+    supported_formats = config["supported_formats"]
 
-    formats = config["supported_formats"]
-
-    if not isinstance(formats, list) or not formats:
-        raise ConfigurationError(
-            "supported_formats must be a non-empty list."
+    if (
+        not isinstance(supported_formats, list)
+        or not supported_formats
+        or not all(
+            isinstance(fmt, str)
+            and fmt.lower() in {"csv", "xlsx", "xls"}
+            for fmt in supported_formats
         )
-
-    allowed_formats = {"csv", "xlsx", "xls"}
-
-    if not all(
-        isinstance(fmt, str) and fmt.lower() in allowed_formats
-        for fmt in formats
     ):
         raise ConfigurationError(
-            f"Supported formats must be selected from {sorted(allowed_formats)}."
+            "supported_formats must be a non-empty list "
+            "containing csv, xlsx, or xls."
         )
 
-    required_columns = config["required_source_columns"]
-    mapping = config["column_mapping"]
-    unavailable = config["unavailable_internal_columns"]
+    # Validate required source columns.
+    required_source_columns = config["required_source_columns"]
 
-    if not isinstance(required_columns, list):
-        raise ConfigurationError(
-            "required_source_columns must be a list."
+    if (
+        not isinstance(required_source_columns, list)
+        or not all(
+            isinstance(column, str) and column.strip()
+            for column in required_source_columns
         )
-
-    if not all(
-        isinstance(column, str) and column.strip()
-        for column in required_columns
     ):
         raise ConfigurationError(
-            "Required source column names must be non-empty strings."
+            "required_source_columns must be a list of non-empty strings."
         )
 
-    if len(required_columns) != len(set(required_columns)):
+    if len(required_source_columns) != len(set(required_source_columns)):
         raise ConfigurationError(
-            "required_source_columns contains duplicate names."
+            "required_source_columns contains duplicate columns."
         )
 
-    if not isinstance(mapping, dict):
+    # Validate column mapping.
+    column_mapping = config["column_mapping"]
+
+    if not isinstance(column_mapping, dict) or not column_mapping:
         raise ConfigurationError(
-            "column_mapping must be a dictionary."
+            "column_mapping must be a non-empty dictionary."
         )
 
-    if not all(
-        isinstance(internal, str)
-        and internal in STANDARD_COLUMNS
-        and isinstance(source, str)
-        and source.strip()
-        for internal, source in mapping.items()
+    for internal_column, source_column in column_mapping.items():
+
+        if internal_column not in STANDARD_COLUMNS:
+            raise ConfigurationError(
+                f"Invalid internal column: {internal_column}"
+            )
+
+        if not isinstance(source_column, str) or not source_column.strip():
+            raise ConfigurationError(
+                f"Invalid source column for {internal_column}."
+            )
+
+    # Ensure source columns are mapped only once.
+    source_columns = list(column_mapping.values())
+
+    if len(source_columns) != len(set(source_columns)):
+        raise ConfigurationError(
+            "A source column cannot map to multiple internal columns."
+        )
+
+    # Validate unavailable internal columns.
+    unavailable_columns = config["unavailable_internal_columns"]
+
+    if (
+        not isinstance(unavailable_columns, list)
+        or not all(
+            isinstance(column, str)
+            for column in unavailable_columns
+        )
     ):
         raise ConfigurationError(
-            "column_mapping contains invalid internal or source column names."
+            "unavailable_internal_columns must be a list of strings."
         )
 
-    if len(mapping) != len(set(mapping.values())):
+    invalid_unavailable = (
+        set(unavailable_columns) - STANDARD_COLUMNS
+    )
+
+    if invalid_unavailable:
         raise ConfigurationError(
-            "Multiple internal columns cannot map to the same source column."
+            f"Invalid unavailable internal columns: "
+            f"{sorted(invalid_unavailable)}"
         )
 
-    if not isinstance(unavailable, list):
+    # A column cannot be both mapped and unavailable.
+    overlap = set(column_mapping.keys()) & set(unavailable_columns)
+
+    if overlap:
         raise ConfigurationError(
-            "unavailable_internal_columns must be a list."
+            f"Columns cannot be both mapped and unavailable: "
+            f"{sorted(overlap)}"
         )
 
-    if not all(
-        isinstance(column, str) and column in STANDARD_COLUMNS
-        for column in unavailable
-    ):
+    # Every standard column must be mapped or unavailable.
+    accounted_columns = (
+        set(column_mapping.keys()) | set(unavailable_columns)
+    )
+
+    unaccounted_columns = STANDARD_COLUMNS - accounted_columns
+
+    if unaccounted_columns:
         raise ConfigurationError(
-            "unavailable_internal_columns contains unknown internal columns."
+            f"Internal columns not accounted for: "
+            f"{sorted(unaccounted_columns)}"
         )
 
-    if len(unavailable) != len(set(unavailable)):
+    # Required source columns must have mappings.
+    unmapped_required_columns = (
+        set(required_source_columns) - set(column_mapping.values())
+    )
+
+    if unmapped_required_columns:
         raise ConfigurationError(
-            "unavailable_internal_columns contains duplicates."
+            "Required source columns must be included in column_mapping. "
+            f"Unmapped columns: {sorted(unmapped_required_columns)}"
         )
 
-    mapped_columns = set(mapping.keys())
-    unavailable_columns = set(unavailable)
-
-    if mapped_columns & unavailable_columns:
-        raise ConfigurationError(
-            "An internal column cannot be both mapped and unavailable."
-        )
-
-    if mapped_columns | unavailable_columns != STANDARD_COLUMNS:
-        raise ConfigurationError(
-            "Every standard internal column must be either mapped "
-            "or explicitly marked unavailable."
-        )
-
-    missing_required_mappings = set(required_columns) - set(mapping.values())
-
-    if missing_required_mappings:
-        raise ConfigurationError(
-            "Required source columns are not included in column_mapping: "
-            f"{sorted(missing_required_mappings)}"
-        )
-
+    # Validate preserve_unmapped_columns.
     if not isinstance(config["preserve_unmapped_columns"], bool):
         raise ConfigurationError(
-            "preserve_unmapped_columns must be true or false."
+            "preserve_unmapped_columns must be True or False."
         )
 
 
@@ -203,15 +236,16 @@ def validate_source_columns(
     config: dict,
 ) -> None:
     """
-    Check whether a dataset contains all required source columns.
+    Check whether the source dataset contains all required columns.
 
     Args:
-        actual_columns: Column names found in the uploaded dataset.
-        config: Loaded dataset mapping configuration.
+        actual_columns: Actual column names in the uploaded dataset.
+        config: Dataset mapping configuration.
 
     Raises:
         SchemaValidationError: If required columns are missing.
     """
+
     required_columns = set(config["required_source_columns"])
     actual_columns = set(actual_columns)
 
@@ -222,3 +256,61 @@ def validate_source_columns(
             "Dataset schema validation failed. "
             f"Missing required columns: {sorted(missing_columns)}"
         )
+
+
+def save_mapping_config(
+    config: dict,
+    output_dir: str | Path = "configs/mappings",
+    overwrite: bool = False,
+) -> Path:
+    """
+    Validate and save a custom dataset mapping as a YAML file.
+
+    Args:
+        config: Custom dataset mapping configuration.
+        output_dir: Directory where the YAML file will be saved.
+        overwrite: Whether to replace an existing configuration.
+
+    Returns:
+        Path to the saved YAML configuration.
+    """
+
+    # Validate configuration before saving.
+    validate_mapping_config(config)
+
+    dataset_id = config["dataset_id"]
+
+    # Prevent unsafe filenames.
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", dataset_id):
+        raise ConfigurationError(
+            "dataset_id may contain only letters, numbers, "
+            "underscores, and hyphens."
+        )
+
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    config_path = output_path / f"{dataset_id}.yaml"
+
+    # Prevent accidental overwriting.
+    if config_path.exists() and not overwrite:
+        raise FileExistsError(
+            f"Mapping configuration already exists: {config_path}"
+        )
+
+    try:
+        with config_path.open("w", encoding="utf-8") as file:
+            yaml.safe_dump(
+                config,
+                file,
+                sort_keys=False,
+                allow_unicode=True,
+                default_flow_style=False,
+            )
+
+    except Exception:
+        if config_path.exists():
+            config_path.unlink()
+        raise
+
+    return config_path
