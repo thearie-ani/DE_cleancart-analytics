@@ -1,0 +1,30 @@
+dataset_id: uci_online_retail
+dataset_name: UCI Online Retail
+description: >
+  Online retail transactions from a UK-based online retail business.
+  Covers December 2010 to December 2011.
+supported_formats:
+  - csv
+  - xlsx
+  - xls
+encoding: utf-8
+required_source_columns:
+  - InvoiceNo
+  - StockCode
+  - Description
+  - Quantity
+  - InvoiceDate
+  - UnitPrice
+  - CustomerID
+  - Country
+column_mapping:
+  invoice_no: InvoiceNo
+  stock_code: StockCode
+  description: Description
+  quantity: Quantity
+  invoice_date: InvoiceDate
+  unit_price: UnitPrice
+  customer_id: CustomerID
+  country: Country
+unavailable_internal_columns: []
+preserve_unmapped_columns: true
