@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Raw, Landing, and Processed Data (never commit large datasets)
+data/landing/*
+data/raw/*
+data/processed/*
+!data/landing/.gitkeep
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+*.xlsx
+*.xls
+*.parquet
+*.db
+*.duckdb
+
+# Spark & Airflow local artifacts
+spark-warehouse/
+derby.log
+metastore_db/
+airflow/logs/
+airflow/webserver_config.py
+airflow/*.pid
+airflow/*.cfg
+
+# Docker volumes
+pgdata/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
