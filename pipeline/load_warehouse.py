@@ -6,7 +6,8 @@ import pandas as pd
 from psycopg2.extras import execute_values
 
 from pipeline.auth import db
-from pipeline.quality import QualityGateError, mark_failed, reconcile_warehouse
+from pipeline.quality import (QualityGateError, ReconciliationError, compare_warehouse,
+                              mark_failed, save_reconciliation)
 
 STG_COLS = ["invoice_no", "stock_code", "description", "quantity", "unit_price",
             "invoice_ts", "customer_id", "is_guest", "country",
@@ -152,6 +153,15 @@ def _load_once(run_id, dataset_id, kept, separated, rejected):
             _load_rejected(cur, run_id, rejected)
         if separated is not None:
             _load_separated(cur, run_id, separated)
+
+        # --- Rule 13: reconcile BEFORE commit; raising here rolls everything back ---
+        checks = compare_warehouse(cur, run_id, len(kept), kept["line_revenue"].sum())
+        if not all(check[3] for check in checks):
+            raise ReconciliationError(checks)
+        save_reconciliation(cur, run_id, checks)
+        # clear a FAILED status left by an earlier attempt (e.g. an Airflow retry)
+        cur.execute("UPDATE audit.etl_runs SET status = 'RUNNING', finished_at = NULL, "
+                    "error_message = NULL WHERE run_id = %s", (run_id,))
     return inserted
 
 
@@ -163,11 +173,11 @@ def load_warehouse(run_id, dataset_id, kept_path,
     rejected = pd.read_parquet(rejected_path) if rejected_path else None
     try:
         inserted = _load_once(run_id, dataset_id, kept, separated, rejected)
-        ok = reconcile_warehouse(run_id, len(kept), kept["line_revenue"].sum())  # Rule 13
-        if not ok:
-            raise QualityGateError("Reconciliation failed: warehouse != Spark totals.")
     except Exception as e:
         mark_failed(run_id, str(e))
+        if isinstance(e, ReconciliationError):
+            with db() as cur:          # the rollback removed them; keep the evidence
+                save_reconciliation(cur, run_id, e.checks)
         raise
     return {"run_id": run_id, "fact_rows": inserted,
             "revenue": round(float(kept["line_revenue"].sum()), 2)}

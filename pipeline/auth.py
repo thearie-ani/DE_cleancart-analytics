@@ -21,7 +21,7 @@ PERMISSIONS = {
     "view_quality":      {"ADMIN", "OPERATOR", "ANALYST"},
     "download_rejected": {"ADMIN", "OPERATOR", "ANALYST"},
     "upload_run":        {"ADMIN", "OPERATOR"},
-    "view_raw_airflow":  {"ADMIN", "OPERATOR"},
+    "view_raw_airflow":  {"ADMIN", "OPERATOR", "ANALYST"},
     "edit_mappings":     {"ADMIN", "OPERATOR"},
     "manage_users":      {"ADMIN"},
 }

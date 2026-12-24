@@ -9,6 +9,14 @@ class QualityGateError(Exception):
     """Raised when a quality check fails and loading must stop."""
 
 
+class ReconciliationError(QualityGateError):
+    """Warehouse totals differ from the clean data. Carries the check results."""
+
+    def __init__(self, checks):
+        super().__init__("Reconciliation failed: warehouse != Spark totals.")
+        self.checks = checks
+
+
 # ---------- audit.etl_runs helpers ----------
 def start_run(run_id, dataset_id, source_filename=None,
               file_sha256=None, airflow_dag_run_id=None):
@@ -103,25 +111,38 @@ def run_quality_checks(run_id, counts, kept_df=None, raise_on_fail=False):
 
 
 # ---------- check after loading (Rule 13) ----------
+def compare_warehouse(cur, run_id, expected_rows, expected_revenue):
+    """Compare totals using the caller's cursor (sees uncommitted rows)."""
+    cur.execute(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(line_revenue), 0) AS rev "
+        "FROM dw.fact_sales WHERE run_id = %s", (run_id,))
+    row = cur.fetchone()
+    wh_rows, wh_rev = int(row["n"]), round(float(row["rev"]), 2)
+    exp_rev = round(float(expected_revenue), 2)
+    diff = round(wh_rev - exp_rev, 2)
+    # each check: (name, expected, actual, passed, details)
+    return [
+        ("warehouse_row_count", int(expected_rows), wh_rows,
+         wh_rows == int(expected_rows), "dw.fact_sales rows == Spark kept rows"),
+        ("warehouse_revenue_total", exp_rev, wh_rev,
+         diff == 0.0, f"difference = {diff:.2f}"),
+    ]
+
+
+def save_reconciliation(cur, run_id, checks):
+    """Replace this run's warehouse_* rows in audit.quality_checks."""
+    cur.execute("DELETE FROM audit.quality_checks WHERE run_id = %s "
+                "AND check_name LIKE 'warehouse_%%'", (run_id,))
+    for check in checks:
+        _add_check(cur, run_id, *check)
+
+
 def reconcile_warehouse(run_id, expected_rows, expected_revenue):
     """Compare Spark clean totals with the warehouse (difference must be 0.00)."""
     with db() as cur:
-        cur.execute(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(line_revenue), 0) AS rev "
-            "FROM dw.fact_sales WHERE run_id = %s", (run_id,))
-        row = cur.fetchone()
-        wh_rows, wh_rev = int(row["n"]), round(float(row["rev"]), 2)
-        exp_rev = round(float(expected_revenue), 2)
-        diff = round(wh_rev - exp_rev, 2)
-        cur.execute("DELETE FROM audit.quality_checks WHERE run_id = %s AND check_name LIKE 'warehouse_%%'", (run_id,))
-
-        rows_ok = wh_rows == int(expected_rows)
-        rev_ok = diff == 0.0
-        _add_check(cur, run_id, "warehouse_row_count", expected_rows, wh_rows, rows_ok,
-                   "dw.fact_sales rows == Spark kept rows")
-        _add_check(cur, run_id, "warehouse_revenue_total", exp_rev, wh_rev, rev_ok,
-                   f"difference = {diff:.2f}")
-    return rows_ok and rev_ok
+        checks = compare_warehouse(cur, run_id, expected_rows, expected_revenue)
+        save_reconciliation(cur, run_id, checks)
+    return all(check[3] for check in checks)
 
 
 def get_checks(run_id):
@@ -131,4 +152,3 @@ def get_checks(run_id):
                     "FROM audit.quality_checks WHERE run_id = %s ORDER BY check_id",
                     (run_id,))
         return cur.fetchall()
-
