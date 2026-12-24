@@ -22,7 +22,6 @@ required_source_columns:
   - UnitPrice
   - CustomerID
   - Country
-
 column_mapping:
   invoice_no: InvoiceNo
   stock_code: StockCode
