@@ -1,11 +1,10 @@
 import streamlit as st
-
-st.set_page_config(page_title="CleanCart Analytics", page_icon="🛒", layout="wide")
-
-from components.auth_ui import admin_panel, require_login
+from components.auth_ui import admin_panel, can, require_login
 from components.data import run_counts, warehouse_fact_rows
 from components.sidebar import run_selector
 from components.ui import fmt, recon_badge
+
+st.set_page_config(page_title="CleanCart Analytics", page_icon="🛒", layout="wide")
 
 user = require_login()
 dataset, run_id = run_selector()
@@ -59,6 +58,6 @@ with st.expander("📖 Plain-English glossary"):
 - **SHA-256**: a fingerprint of the file. If one character changes, the fingerprint changes.
 """)
 
-if user["role"] == "ADMIN":
+if can(user, "manage_users"):
     with st.expander("🛠️ Admin: user management"):
-        admin_panel()
+        admin_panel(user)

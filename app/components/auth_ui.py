@@ -1,27 +1,29 @@
-"""Login / sign-up / sign-out / role guard / admin panel.
+"""Login / sign-up / sign-out / permission guard / admin panel, on top of Task 4's pipeline/auth.py.
 
-Talks to Task 4's pipeline/auth.py. Expected functions (agree with the Task 4 owner):
-    login(username, password) -> {"username": str, "role": str}   (raise or return None on failure;
-                                                                    the error message is shown to the user)
-    sign_up(username, password) -> None                            (raise ValueError on problems; new role = VIEWER)
-    validate_password(password) -> list[str]                       (list of broken rules; empty = OK)
-    list_users() -> list[dict]   (username, role, failed_attempts, locked)
-    unlock_user(username) -> None
-    set_role(username, role) -> None
+pipeline.auth functions used:
+    login(username, password)              -> (ok, message, user_dict | None)
+    register_user(username, email, pw, role) -> (ok, message)
+    validate_password(pw)                  -> list of problems
+    list_users()                           -> list of dicts
+    unlock_user(username, actor_role)      -> bool
+    has_permission(role, action)           -> bool   (single source of truth for page access)
+    SIGNUP_ROLES                           -> roles a person may pick at sign-up
 """
 import pandas as pd
 import streamlit as st
 
-from components.config import ROLES
-
 
 def _auth():
-    from pipeline import auth  # imported lazily so the UI still opens if Task 4 isn't merged yet
+    from pipeline import auth
     return auth
 
 
 def current_user():
     return st.session_state.get("user")
+
+
+def can(user: dict, action: str) -> bool:
+    return _auth().has_permission(user["role"], action)
 
 
 def login_screen():
@@ -36,45 +38,48 @@ def login_screen():
             ok = st.form_submit_button("Sign in", type="primary")
         if ok:
             try:
-                user = _auth().login(u.strip(), p)
-            except Exception as e:  # wrong password, locked account, ...
-                st.error(str(e) or "Sign in failed.")
+                success, message, user = _auth().login(u.strip(), p)
+            except Exception as e:  # database down, module missing, ...
+                st.error(f"Sign in is not available right now: {e}")
             else:
-                if user:
-                    user["role"] = str(user["role"]).upper()
+                if success:
                     st.session_state["user"] = user
                     st.rerun()
                 else:
-                    st.error("Invalid username or password.")
+                    st.error(message)
         st.caption("Demo accounts: admin / operator / analyst / viewer (see README for passwords).")
 
     with tab_up:
+        try:
+            roles = list(_auth().SIGNUP_ROLES)
+        except Exception:
+            roles = ["VIEWER"]
         u = st.text_input("Choose a username", key="su_user")
+        email = st.text_input("Email", key="su_email")
         p = st.text_input("Choose a password", type="password", key="su_pw")
         p2 = st.text_input("Repeat password", type="password", key="su_pw2")
+        role = st.selectbox("Account type", roles, key="su_role")
         if p:  # live password-rule feedback
             try:
                 problems = _auth().validate_password(p)
             except Exception:
                 problems = None  # auth module missing or broken: do not claim the password is fine
             if problems is None:
-                st.caption("Password rules cannot be checked right now (auth module not available).")
+                st.caption("Password rules cannot be checked right now.")
             elif problems:
                 st.warning("Password rules not met:\n" + "\n".join(f"- {x}" for x in problems))
             else:
                 st.success("Password meets all rules.")
         if st.button("Create account"):
-            if not u.strip():
-                st.error("Username is required.")
-            elif p != p2:
+            if p != p2:
                 st.error("Passwords do not match.")
             else:
                 try:
-                    _auth().sign_up(u.strip(), p)
-                    st.success("Account created with the VIEWER role. You can sign in now. "
-                               "An admin can upgrade your role.")
+                    success, message = _auth().register_user(u.strip(), email.strip(), p, role)
                 except Exception as e:
-                    st.error(str(e))
+                    st.error(f"Sign up is not available right now: {e}")
+                else:
+                    (st.success if success else st.error)(message)
 
 
 def require_login() -> dict:
@@ -92,29 +97,21 @@ def require_login() -> dict:
     return user
 
 
-def require_role(user: dict, allowed: list[str]):
-    if user["role"] not in allowed:
-        st.error(f"🔒 Your role ({user['role']}) cannot open this page. Needs: {', '.join(allowed)}.")
+def require_permission(user: dict, action: str):
+    if not can(user, action):
+        st.error(f"🔒 Your role ({user['role']}) is not allowed to open this page.")
         st.stop()
 
 
-def admin_panel():
+def admin_panel(user: dict):
     a = _auth()
     users = pd.DataFrame(a.list_users())
     st.dataframe(users, hide_index=True)
     if users.empty:
         return
-    c1, c2 = st.columns(2)
-    with c1:
-        u = st.selectbox("Unlock account", users["username"], key="unlock_user")
-        if st.button("Unlock"):
-            a.unlock_user(u)
-            st.success(f"{u} unlocked.")
-            st.rerun()
-    with c2:
-        u2 = st.selectbox("Change role of", users["username"], key="role_user")
-        r = st.selectbox("New role", ROLES, key="role_new")
-        if st.button("Set role"):
-            a.set_role(u2, r)
-            st.success(f"{u2} is now {r}.")
-            st.rerun()
+    name = st.selectbox("Unlock account", users["username"], key="unlock_user")
+    if st.button("Unlock"):
+        if a.unlock_user(name, user["role"]):
+            st.success(f"{name} unlocked.")
+        else:
+            st.error("Could not unlock this account.")

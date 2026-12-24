@@ -1,8 +1,7 @@
-streamlit>=1.37
+streamlit>=1.39
 pandas
 pyarrow
 plotly
-sqlalchemy
 psycopg2-binary
 requests
 pyyaml
