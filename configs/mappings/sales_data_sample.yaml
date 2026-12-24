@@ -1,0 +1,35 @@
+dataset_id: sales_data_sample
+
+dataset_name: Sales Data Sample
+
+description: >
+  Historical sales order dataset containing product, customer,
+  order, pricing, and geographical information.
+
+supported_formats:
+  - csv
+
+encoding: cp1252
+
+required_source_columns:
+  - ORDERNUMBER
+  - QUANTITYORDERED
+  - PRICEEACH
+  - ORDERDATE
+  - PRODUCTCODE
+  - PRODUCTLINE
+  - COUNTRY
+
+column_mapping:
+  invoice_no: ORDERNUMBER
+  stock_code: PRODUCTCODE
+  description: PRODUCTLINE
+  quantity: QUANTITYORDERED
+  invoice_date: ORDERDATE
+  unit_price: PRICEEACH
+  country: COUNTRY
+
+unavailable_internal_columns:
+  - customer_id
+
+preserve_unmapped_columns: true

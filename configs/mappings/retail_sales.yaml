@@ -1,0 +1,34 @@
+dataset_id: retail_sales
+
+dataset_name: Retail Sales Dataset
+
+description: >
+  Retail transaction dataset containing customer demographics,
+  product categories, quantities, prices, and transaction dates.
+
+supported_formats:
+  - csv
+
+encoding: utf-8
+
+required_source_columns:
+  - Transaction ID
+  - Date
+  - Customer ID
+  - Product Category
+  - Quantity
+  - Price per Unit
+
+column_mapping:
+  invoice_no: Transaction ID
+  description: Product Category
+  quantity: Quantity
+  invoice_date: Date
+  unit_price: Price per Unit
+  customer_id: Customer ID
+
+unavailable_internal_columns:
+  - stock_code
+  - country
+
+preserve_unmapped_columns: true
