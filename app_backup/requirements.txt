@@ -1,0 +1,9 @@
+streamlit>=1.37
+pandas
+pyarrow
+plotly
+sqlalchemy
+psycopg2-binary
+requests
+pyyaml
+openpyxl
