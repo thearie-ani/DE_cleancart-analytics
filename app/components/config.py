@@ -18,10 +18,21 @@ DB_URL = os.getenv("DATABASE_URL") or (
         u=os.getenv("POSTGRES_USER", "cleancart"), p=os.getenv("POSTGRES_PASSWORD", ""),
         h=os.getenv("POSTGRES_HOST", "postgres"), port=os.getenv("POSTGRES_PORT", "5432"),
         db=os.getenv("POSTGRES_DB", "cleancart_dw")))
-AIRFLOW_API_URL = os.getenv("AIRFLOW_API_URL", "http://airflow-webserver:8080/api/v1").rstrip("/")
-AIRFLOW_AUTH = (os.getenv("AIRFLOW_ADMIN_USER", "admin"), os.getenv("AIRFLOW_ADMIN_PASSWORD", ""))
-DAG_ID = os.getenv("AIRFLOW_DAG_ID", "cleancart_pipeline")
+AIRFLOW_API_URL = os.getenv(
+    "AIRFLOW_API_URL",
+    "http://airflow-apiserver:8080/api/v2"
+).rstrip("/")
 
+AIRFLOW_AUTH_URL = os.getenv(
+    "AIRFLOW_AUTH_URL",
+    "http://airflow-apiserver:8080/auth/token"
+)
+
+AIRFLOW_AUTH = (
+    os.getenv("AIRFLOW_ADMIN_USER", "admin"),
+    os.getenv("AIRFLOW_ADMIN_PASSWORD", "")
+)
+DAG_ID = os.getenv("AIRFLOW_DAG_ID", "retail_etl_dag")
 # Shared contract (Day 1)
 INTERNAL_COLUMNS = ["invoice_no", "stock_code", "description", "quantity",
                     "invoice_date", "unit_price", "customer_id", "country"]

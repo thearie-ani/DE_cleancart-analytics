@@ -25,56 +25,87 @@ def current_user():
 
 
 def login_screen():
-    st.title("🛒 CleanCart Analytics")
+    st.title("CleanCart Analytics")
     st.caption("From raw sales files to trusted dashboards")
+
     tab_in, tab_up = st.tabs(["Sign in", "Sign up"])
 
+    # ---------------- SIGN IN ----------------
     with tab_in:
         with st.form("login"):
             u = st.text_input("Username")
             p = st.text_input("Password", type="password")
-            ok = st.form_submit_button("Sign in", type="primary")
-        if ok:
+            submitted = st.form_submit_button("Sign in", type="primary")
+
+        if submitted:
             try:
-                user = _auth().login(u.strip(), p)
-            except Exception as e:  # wrong password, locked account, ...
-                st.error(str(e) or "Sign in failed.")
-            else:
-                if user:
+                ok, message, user = _auth().login(u.strip(), p)
+
+                if ok and user:
                     user["role"] = str(user["role"]).upper()
                     st.session_state["user"] = user
                     st.rerun()
                 else:
-                    st.error("Invalid username or password.")
-        st.caption("Demo accounts: admin / operator / analyst / viewer (see README for passwords).")
+                    st.error(message)
 
+            except Exception as e:
+                st.error(str(e) or "Sign in failed.")
+
+        st.caption("Demo accounts: admin / operator / analyst / viewer.")
+
+    # ---------------- SIGN UP ----------------
     with tab_up:
-        u = st.text_input("Choose a username", key="su_user")
-        p = st.text_input("Choose a password", type="password", key="su_pw")
-        p2 = st.text_input("Repeat password", type="password", key="su_pw2")
-        if p:  # live password-rule feedback
-            try:
-                problems = _auth().validate_password(p)
-            except Exception:
-                problems = None  # auth module missing or broken: do not claim the password is fine
-            if problems is None:
-                st.caption("Password rules cannot be checked right now (auth module not available).")
-            elif problems:
-                st.warning("Password rules not met:\n" + "\n".join(f"- {x}" for x in problems))
+        with st.form("signup"):
+            new_username = st.text_input("Choose a username")
+            email = st.text_input("Email address")
+            new_password = st.text_input(
+                "Choose a password", type="password"
+            )
+            confirm_password = st.text_input(
+                "Repeat password", type="password"
+            )
+
+            submitted_signup = st.form_submit_button(
+                "Create account", type="primary"
+            )
+
+        if new_password:
+            problems = _auth().validate_password(new_password)
+
+            if problems:
+                st.warning(
+                    "Password rules not met:\n"
+                    + "\n".join(f"- {x}" for x in problems)
+                )
             else:
                 st.success("Password meets all rules.")
-        if st.button("Create account"):
-            if not u.strip():
+
+        if submitted_signup:
+            if not new_username.strip():
                 st.error("Username is required.")
-            elif p != p2:
+
+            elif not email.strip():
+                st.error("Email is required.")
+
+            elif new_password != confirm_password:
                 st.error("Passwords do not match.")
+
             else:
                 try:
-                    _auth().sign_up(u.strip(), p)
-                    st.success("Account created with the VIEWER role. You can sign in now. "
-                               "An admin can upgrade your role.")
+                    ok, message = _auth().register_user(
+                        new_username.strip(),
+                        email.strip(),
+                        new_password,
+                    )
+
+                    if ok:
+                        st.success(message)
+                    else:
+                        st.error(message)
+
                 except Exception as e:
                     st.error(str(e))
+
 
 
 def require_login() -> dict:

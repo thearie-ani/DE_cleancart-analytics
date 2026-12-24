@@ -64,7 +64,7 @@ if mode == "Use an existing mapping":
         mapping_name = st.selectbox("Mapping", existing)
         try:  # fail fast: do the file's columns match the mapping?
             spec = yaml.safe_load((MAPPINGS / f"{mapping_name}.yaml").read_text(encoding="utf-8"))
-            needed = list((spec.get("columns") or spec).values())
+            needed = spec.get("required_source_columns", [])
             missing = [c for c in needed if c not in header]
             if missing:
                 st.error(f"This file is missing columns required by '{mapping_name}': {', '.join(map(str, missing))}")
@@ -103,9 +103,12 @@ if st.button("▶ Upload and run pipeline", type="primary", disabled=not ready o
     dest.mkdir(parents=True, exist_ok=True)
     (dest / file.name).write_bytes(file.getbuffer())
     try:
-        af.trigger(run_id, {"run_id": run_id, "dataset": dataset.strip(),
-                            "source_path": f"landing/{run_id}/{file.name}",  # relative to data/
-                            "mapping": mapping_name})
+        af.trigger(run_id, {
+            "run_id": run_id,
+            "dataset_id": dataset.strip(),
+            "source_file": f"landing/{run_id}/{file.name}",
+            "config_path": f"/opt/cleancart/configs/mappings/{mapping_name}.yaml",
+        })
         st.session_state["active_run"] = run_id
     except Exception as e:
         st.error(f"Could not start the Airflow DAG: {e}")

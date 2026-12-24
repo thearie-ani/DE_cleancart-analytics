@@ -10,10 +10,10 @@ from components.ui import fmt, recon_badge
 user = require_login()
 dataset, run_id = run_selector()
 
-st.title("🛒 CleanCart Analytics")
+st.title(" Piepline Overview")
 st.caption("Raw sales files in, trusted dashboards out.")
 
-st.subheader("Pipeline at a glance")
+st.subheader("Warehouse and Dashboards")
 if not run_id:
     st.info("No pipeline run yet.")
     c = {}
